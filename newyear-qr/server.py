@@ -24,7 +24,7 @@ for coach in COACHES:
  if not str(coach.get('photo','')).startswith('photos/') or not re.fullmatch(r'photos/[A-Za-z0-9_.-]+\.(?:png|jpe?g|webp)',coach['photo'],re.I):
   if coach.get('photo'): raise SystemExit('Photos must use photos/filename.jpg or png/webp.')
 DB=PRIVATE/'survey.sqlite3'
-FIELDS=[('first_name','Имя'),('last_name','Фамилия'),('address','Как к вам обращаться?'),('phone','Телефон / WhatsApp'),('source','Откуда узнали о мероприятии?'),('interest','Что вас заинтересовало?'),('goal','Какая у вас цель?'),('club','Посещаете ли клуб питания?'),('herbalife','Знакомы ли вы с Herbalife?'),('products','Пользовались ли продуктами Herbalife?'),('extra','Дополнительная информация'),('wishes','Пожелания / вопросы'),('business_income','Интересна ли вам возможность дополнительного дохода?'),('business_partner','Хотели бы вы узнать, как стать консультантом Herbalife?')]
+FIELDS=[('first_name','Имя'),('last_name','Фамилия'),('phone','Телефон / WhatsApp'),('source','Откуда узнали о мероприятии?'),('interest','Что вас заинтересовало?'),('goal','Какая у вас цель?'),('club','Посещаете ли клуб питания?'),('herbalife','Знакомы ли вы с Herbalife?'),('products','Пользовались ли продуктами Herbalife?'),('extra','Дополнительная информация'),('wishes','Пожелания / вопросы'),('business_income','Интересна ли вам возможность дополнительного дохода?'),('business_partner','Хотели бы вы узнать, как стать консультантом Herbalife?')]
 CONSENT_DATA='Согласен(на) на обработку моих персональных данных и передачу выбранному консультанту для обработки анкеты.'
 CONSENT_MSG='Согласен(на) получать сообщения от консультанта через WhatsApp.'
 CONSENT_REF='Подтверждаю согласие указанных знакомых на передачу их контактов.'
@@ -85,6 +85,7 @@ def xlsx(rows,coach_name):
  for i,r in enumerate(rows,1):
   n=name(r);data.extend([(0,''),(2,f'{i}. {n}')]);q(data,'Дата заполнения (Якутск)',datetime.fromisoformat(r['created']).astimezone(timezone(timedelta(hours=9))).strftime('%d.%m.%Y %H:%M:%S'));q(data,'Кто ваш консультант?',coach_name)
   for k,label in FIELDS:q(data,label,answer(r,k))
+  if r['answers'].get('address'):q(data,'Как к вам обращаться? (старая анкета)',r['answers']['address'])
   q(data,CONSENT_DATA,yes(r.get('consent_data')));q(data,CONSENT_MSG,yes(r.get('consent_message')));q(data,CONSENT_REF,yes(r.get('ref_consent')));q(data,'Количество рекомендаций',str(len(r['refs'])));q(data,'Подарок',r.get('gift') or 'Не выдан')
   refs.extend([(0,''),(2,f'{i}. {n}')])
   if not r['refs']:refs.append((4,'Нет рекомендаций'))
@@ -147,7 +148,7 @@ class Handler(BaseHTTPRequestHandler):
     with db() as c:rows=[row(x) for x in c.execute('SELECT * FROM submissions WHERE event_id=? AND coach_id=? ORDER BY created',(eid,cid))]
     coach_name=next(x['name'] for x in COACHES if x['id']==cid);name=coach_name+' — анкеты.xlsx';return self.respond(200,xlsx(rows,coach_name),'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',{'Content-Disposition':"attachment; filename=ankety.xlsx; filename*=UTF-8''"+quote(name)})
    if path in ('','index.html'):return self.respond(200,(ROOT/'index.html').read_text().replace('<html lang="ru">','<html lang="ru" data-live="true">').encode(),'text/html; charset=utf-8')
-   if path in {'app.js','style.css','qr.js','jsqr.js'} or re.fullmatch(r'photos/[A-Za-z0-9_.-]+\.(?:jpg|jpeg|png|webp)',path,re.I):
+   if path in {'app.js','style.css','qr.js','jsqr.js','tanita.webp'} or re.fullmatch(r'photos/[A-Za-z0-9_.-]+\.(?:jpg|jpeg|png|webp)',path,re.I):
     p=ROOT/path
     if not p.is_file():raise Problem(404,'Файл не найден.')
     return self.respond(200,p.read_bytes(),mimetypes.guess_type(p)[0] or 'application/octet-stream')
