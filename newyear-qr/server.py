@@ -1,6 +1,6 @@
 """Private backend. Run behind an HTTPS reverse proxy; no external dependencies."""
 import os, json, sqlite3, secrets, hmac, time, re, threading, io, zipfile, mimetypes
-from datetime import datetime, timezone
+from datetime import datetime, timezone, timedelta
 from pathlib import Path
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse, parse_qs, quote
@@ -24,7 +24,11 @@ for coach in COACHES:
  if not str(coach.get('photo','')).startswith('photos/') or not re.fullmatch(r'photos/[A-Za-z0-9_.-]+\.(?:png|jpe?g|webp)',coach['photo'],re.I):
   if coach.get('photo'): raise SystemExit('Photos must use photos/filename.jpg or png/webp.')
 DB=PRIVATE/'survey.sqlite3'
-FIELDS=[('name','Имя и фамилия'),('address','Как обращаться'),('phone','Телефон / WhatsApp'),('source','Источник'),('interest','Интересы'),('goal','Цель'),('club','Клуб'),('herbalife','Знакомство с Herbalife'),('products','Продукты Herbalife'),('extra','Дополнительная информация'),('wishes','Пожелания')]
+FIELDS=[('first_name','Имя'),('last_name','Фамилия'),('address','Как к вам обращаться?'),('phone','Телефон / WhatsApp'),('source','Откуда узнали о мероприятии?'),('interest','Что вас заинтересовало?'),('goal','Какая у вас цель?'),('club','Посещаете ли клуб питания?'),('herbalife','Знакомы ли вы с Herbalife?'),('products','Пользовались ли продуктами Herbalife?'),('extra','Дополнительная информация'),('wishes','Пожелания / вопросы'),('business_income','Интересна ли вам возможность дополнительного дохода?'),('business_partner','Хотели бы вы узнать, как стать консультантом Herbalife?')]
+CONSENT_DATA='Согласен(на) на обработку моих персональных данных и передачу выбранному консультанту для обработки анкеты.'
+CONSENT_MSG='Согласен(на) получать сообщения от консультанта через WhatsApp.'
+CONSENT_REF='Подтверждаю согласие указанных знакомых на передачу их контактов.'
+
 COACH_IDS={c['id'] for c in COACHES}
 SESSIONS={}; LOCK=threading.Lock(); LIMIT={}
 def now(): return datetime.now(timezone.utc).isoformat()
@@ -47,28 +51,46 @@ def validate(b):
  if not isinstance(cid,str) or cid not in COACH_IDS:raise Problem(400,'Пожалуйста, выберите консультанта.')
  if not isinstance(a,dict) or not isinstance(refs,list) or len(refs)>10 or not isinstance(rid,str) or not re.fullmatch('[a-f0-9]{32}',rid):raise Problem(400,'Проверьте форму.')
  ans={k:clean(a.get(k,''),500 if k in ('extra','wishes') else 100) for k,_ in FIELDS}
- if not ans['name'] or not phone(ans['phone']) or b.get('consent_data') is not True:raise Problem(400,'Имя, телефон и согласие обязательны.')
+ ans['name']=ans['first_name']+' '+ans['last_name']
+ if not ans['first_name'] or not ans['last_name'] or not phone(ans['phone']) or b.get('consent_data') is not True:raise Problem(400,'Имя, фамилия, телефон и согласие обязательны.')
  if refs and b.get('ref_consent') is not True:raise Problem(400,'Подтвердите согласие знакомых.')
  rr=[]
  for r in refs:
   if not isinstance(r,dict):raise Problem(400,'Проверьте рекомендации.')
   n=clean(r.get('name',''));p=clean(r.get('phone',''),32)
-  if not n or not phone(p):raise Problem(400,'Укажите имя и телефон каждой рекомендации.')
+  if len(n.split())<2 or not phone(p):raise Problem(400,'Укажите имя, фамилию и телефон каждой рекомендации.')
   rr.append({'name':n,'phone':p})
  return cid,ans,rr,rid
 
-def xlsx(rows):
+XLSX_STYLES='<?xml version="1.0" encoding="UTF-8" standalone="yes"?><styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><fonts count="4"><font><sz val="12"/><color rgb="FF20352C"/><name val="Arial"/><family val="2"/></font><font><b/><sz val="15"/><color rgb="FF123D32"/><name val="Arial"/></font><font><b/><sz val="12"/><color rgb="FFFFFFFF"/><name val="Arial"/></font><font><b/><sz val="10"/><color rgb="FF516458"/><name val="Arial"/></font></fonts><fills count="4"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill><fill><patternFill patternType="solid"><fgColor rgb="FF123D32"/><bgColor indexed="64"/></patternFill></fill><fill><patternFill patternType="solid"><fgColor rgb="FFF1F4EC"/><bgColor indexed="64"/></patternFill></fill></fills><borders count="2"><border><left/><right/><top/><bottom/><diagonal/></border><border><left/><right/><top/><bottom style="thin"><color rgb="FFD8E1D2"/></bottom><diagonal/></border></borders><cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs><cellXfs count="5"><xf numFmtId="49" fontId="0" fillId="0" borderId="0" xfId="0" applyAlignment="1"><alignment vertical="center" wrapText="1"/></xf><xf numFmtId="49" fontId="1" fillId="0" borderId="1" xfId="0" applyAlignment="1"><alignment vertical="center" wrapText="1"/></xf><xf numFmtId="49" fontId="2" fillId="2" borderId="0" xfId="0" applyAlignment="1"><alignment vertical="center" wrapText="1"/></xf><xf numFmtId="49" fontId="3" fillId="3" borderId="0" xfId="0" applyAlignment="1"><alignment vertical="center" wrapText="1"/></xf><xf numFmtId="49" fontId="0" fillId="0" borderId="1" xfId="0" applyNumberFormat="1" applyAlignment="1"><alignment vertical="center" wrapText="1"/></xf></cellXfs><cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles></styleSheet>'
+
+def xlsx(rows,coach_name):
  ns='http://schemas.openxmlformats.org/'
- def col(i):
-  s='';i+=1
-  while i:i,j=divmod(i-1,26);s=chr(65+j)+s
-  return s
  def sheet(data):
   def txt(v):return escape(re.sub(r'[\x00-\x08\x0b\x0c\x0e-\x1f]','',str(v or '')))
-  return '<?xml version="1.0" encoding="UTF-8"?><worksheet xmlns="'+ns+'spreadsheetml/2006/main"><sheetData>'+''.join(f'<row r="{i+1}">'+''.join(f'<c r="{col(j)}{i+1}" t="inlineStr"><is><t xml:space="preserve">{txt(v)}</t></is></c>' for j,v in enumerate(r))+'</row>' for i,r in enumerate(data))+'</sheetData></worksheet>'
- data=[['Дата',*[label for _,label in FIELDS],'Согласие на сообщения','Подарок']]+[[r['created'],*[r['answers'].get(k,'') for k,_ in FIELDS],'Да' if r['consent_message'] else 'Нет',r['gift']] for r in rows]
- refs=[['Участник','Имя знакомого','Телефон']]+[[r['answers']['name'],f['name'],f['phone']] for r in rows for f in r['refs']]
- files={'[Content_Types].xml':f'<Types xmlns="{ns}package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/><Override PartName="/xl/worksheets/sheet2.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/></Types>','_rels/.rels':f'<Relationships xmlns="{ns}package/2006/relationships"><Relationship Id="rId1" Type="{ns}officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>','xl/workbook.xml':f'<workbook xmlns="{ns}spreadsheetml/2006/main" xmlns:r="{ns}officeDocument/2006/relationships"><sheets><sheet name="Анкеты" sheetId="1" r:id="rId1"/><sheet name="Рекомендации" sheetId="2" r:id="rId2"/></sheets></workbook>','xl/_rels/workbook.xml.rels':f'<Relationships xmlns="{ns}package/2006/relationships"><Relationship Id="rId1" Type="{ns}officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/><Relationship Id="rId2" Type="{ns}officeDocument/2006/relationships/worksheet" Target="worksheets/sheet2.xml"/></Relationships>','xl/worksheets/sheet1.xml':sheet(data),'xl/worksheets/sheet2.xml':sheet(refs)}
+  def make_row(i,pair):
+   style,value=pair;v=str(value or '');lines=sum(max(1,(len(line)+31)//32) for line in v.split('\n'));ht=8 if style==0 else min(409,max(29 if style==1 else 26 if style==2 else 19 if style==3 else 22,lines*(20 if style==1 else 15 if style==3 else 18)+6))
+   return f'<row r="{i+1}" ht="{ht}" customHeight="1"><c r="A{i+1}" s="{style}" t="inlineStr"><is><t xml:space="preserve">{txt(value)}</t></is></c></row>'
+  return '<?xml version="1.0" encoding="UTF-8"?><worksheet xmlns="'+ns+'spreadsheetml/2006/main"><sheetViews><sheetView showGridLines="0" zoomScale="100" workbookViewId="0"/></sheetViews><sheetFormatPr defaultRowHeight="19"/><cols><col min="1" max="1" width="43" customWidth="1"/></cols><sheetData>'+''.join(make_row(i,r) for i,r in enumerate(data))+'</sheetData><pageMargins left="0.25" right="0.25" top="0.35" bottom="0.35" header="0" footer="0"/></worksheet>'
+ def q(list_,k,v):list_.extend([(3,k),(4,v or '—')])
+ def yes(v):return 'Да' if v else 'Нет'
+ def name(r):
+  a=r['answers'];return ' '.join(x for x in (a.get('first_name'),a.get('last_name')) if x) or a.get('name') or 'Участник'
+ def answer(r,k):
+  a=r['answers']
+  if k=='first_name' and not a.get(k) and a.get('name'):return a['name']
+  if k=='last_name' and not a.get(k) and a.get('name') and not a.get('first_name'):return 'Не разделено в старой анкете'
+  return a.get(k) or '—'
+ data=[(1,'Анкеты'),(4,coach_name)];refs=[(1,'Рекомендации'),(4,coach_name)]
+ for i,r in enumerate(rows,1):
+  n=name(r);data.extend([(0,''),(2,f'{i}. {n}')]);q(data,'Дата заполнения (Якутск)',datetime.fromisoformat(r['created']).astimezone(timezone(timedelta(hours=9))).strftime('%d.%m.%Y %H:%M:%S'));q(data,'Кто ваш консультант?',coach_name)
+  for k,label in FIELDS:q(data,label,answer(r,k))
+  q(data,CONSENT_DATA,yes(r.get('consent_data')));q(data,CONSENT_MSG,yes(r.get('consent_message')));q(data,CONSENT_REF,yes(r.get('ref_consent')));q(data,'Количество рекомендаций',str(len(r['refs'])));q(data,'Подарок',r.get('gift') or 'Не выдан')
+  refs.extend([(0,''),(2,f'{i}. {n}')])
+  if not r['refs']:refs.append((4,'Нет рекомендаций'))
+  for j,f in enumerate(r['refs'],1):
+   refs.append((3,f'Рекомендация {j}'));q(refs,'Имя и фамилия',f['name']);q(refs,'Телефон',f['phone'])
+ files={'[Content_Types].xml':f'<Types xmlns="{ns}package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/><Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/><Override PartName="/xl/worksheets/sheet2.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/></Types>','_rels/.rels':f'<Relationships xmlns="{ns}package/2006/relationships"><Relationship Id="rId1" Type="{ns}officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>','xl/workbook.xml':f'<workbook xmlns="{ns}spreadsheetml/2006/main" xmlns:r="{ns}officeDocument/2006/relationships"><sheets><sheet name="Анкеты" sheetId="1" r:id="rId1"/><sheet name="Рекомендации" sheetId="2" r:id="rId2"/></sheets><calcPr calcMode="autoNoTable" iterate="1" iterateCount="100" iterateDelta="0.001"/></workbook>','xl/_rels/workbook.xml.rels':f'<Relationships xmlns="{ns}package/2006/relationships"><Relationship Id="rId1" Type="{ns}officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/><Relationship Id="rId2" Type="{ns}officeDocument/2006/relationships/worksheet" Target="worksheets/sheet2.xml"/><Relationship Id="rId3" Type="{ns}officeDocument/2006/relationships/styles" Target="styles.xml"/></Relationships>','xl/styles.xml':XLSX_STYLES,'xl/worksheets/sheet1.xml':sheet(data),'xl/worksheets/sheet2.xml':sheet(refs)}
  out=io.BytesIO()
  with zipfile.ZipFile(out,'w',zipfile.ZIP_DEFLATED) as z:
   for n,s in files.items():z.writestr(n,s.encode())
@@ -123,9 +145,9 @@ class Handler(BaseHTTPRequestHandler):
     self.role({'admin'});q=parse_qs(p.query);eid=q.get('event',[''])[0];cid=q.get('coach',[''])[0]
     if cid not in COACH_IDS:raise Problem(400,'Консультант не найден.')
     with db() as c:rows=[row(x) for x in c.execute('SELECT * FROM submissions WHERE event_id=? AND coach_id=? ORDER BY created',(eid,cid))]
-    name=next(x['name'] for x in COACHES if x['id']==cid)+' — анкеты.xlsx';return self.respond(200,xlsx(rows),'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',{'Content-Disposition':"attachment; filename=ankety.xlsx; filename*=UTF-8''"+quote(name)})
+    coach_name=next(x['name'] for x in COACHES if x['id']==cid);name=coach_name+' — анкеты.xlsx';return self.respond(200,xlsx(rows,coach_name),'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',{'Content-Disposition':"attachment; filename=ankety.xlsx; filename*=UTF-8''"+quote(name)})
    if path in ('','index.html'):return self.respond(200,(ROOT/'index.html').read_text().replace('<html lang="ru">','<html lang="ru" data-live="true">').encode(),'text/html; charset=utf-8')
-   if path in {'app.js','style.css','qr.js'} or re.fullmatch(r'photos/[A-Za-z0-9_.-]+\.(?:jpg|jpeg|png|webp)',path,re.I):
+   if path in {'app.js','style.css','qr.js','jsqr.js'} or re.fullmatch(r'photos/[A-Za-z0-9_.-]+\.(?:jpg|jpeg|png|webp)',path,re.I):
     p=ROOT/path
     if not p.is_file():raise Problem(404,'Файл не найден.')
     return self.respond(200,p.read_bytes(),mimetypes.guess_type(p)[0] or 'application/octet-stream')
