@@ -24,7 +24,8 @@ for coach in COACHES:
  if not str(coach.get('photo','')).startswith('photos/') or not re.fullmatch(r'photos/[A-Za-z0-9_.-]+\.(?:png|jpe?g|webp)',coach['photo'],re.I):
   if coach.get('photo'): raise SystemExit('Photos must use photos/filename.jpg or png/webp.')
 DB=PRIVATE/'survey.sqlite3'
-FIELDS=[('first_name','Имя'),('last_name','Фамилия'),('phone','Телефон / WhatsApp'),('source','Откуда узнали о мероприятии?'),('interest','Что вас заинтересовало?'),('goal','Какая у вас цель?'),('club','Посещаете ли клуб питания?'),('herbalife','Знакомы ли вы с Herbalife?'),('products','Пользовались ли продуктами Herbalife?'),('extra','Дополнительная информация'),('wishes','Пожелания / вопросы'),('business_income','Интересна ли вам возможность дополнительного дохода?'),('business_partner','Хотели бы вы узнать, как стать консультантом Herbalife?')]
+FIELDS=[('first_name','Имя'),('last_name','Фамилия'),('phone','Телефон / WhatsApp'),('source','Как узнали о мероприятии?'),('interest','Что вас заинтересовало?'),('club','Посещаете ли клуб питания?'),('product_experience','Знакомы ли вы с продуктами Herbalife?'),('wishes','Пожелания / вопросы'),('business_income','Интересна ли вам возможность дополнительного дохода?'),('business_start','Хотели бы вы узнать, с чего начать?')]
+LEGACY_FIELDS=[('address','Как к вам обращаться?'),('goal','Какая у вас цель?'),('herbalife','Знакомы ли вы с Herbalife?'),('products','Пользовались ли продуктами Herbalife?'),('extra','Дополнительная информация'),('business_partner','Хотели бы вы узнать, как стать консультантом Herbalife?')]
 CONSENT_DATA='Согласен(на) на обработку моих персональных данных и передачу выбранному консультанту для обработки анкеты.'
 CONSENT_MSG='Согласен(на) получать сообщения от консультанта через WhatsApp.'
 CONSENT_REF='Подтверждаю согласие указанных знакомых на передачу их контактов.'
@@ -84,8 +85,10 @@ def xlsx(rows,coach_name):
  data=[(1,'Анкеты'),(4,coach_name)];refs=[(1,'Рекомендации'),(4,coach_name)]
  for i,r in enumerate(rows,1):
   n=name(r);data.extend([(0,''),(2,f'{i}. {n}')]);q(data,'Дата заполнения (Якутск)',datetime.fromisoformat(r['created']).astimezone(timezone(timedelta(hours=9))).strftime('%d.%m.%Y %H:%M:%S'));q(data,'Кто ваш консультант?',coach_name)
-  for k,label in FIELDS:q(data,label,answer(r,k))
-  if r['answers'].get('address'):q(data,'Как к вам обращаться? (старая анкета)',r['answers']['address'])
+  for k,label in FIELDS:
+   if k not in ('product_experience','business_start') or k in r['answers']:q(data,label,answer(r,k))
+  for k,label in LEGACY_FIELDS:
+   if r['answers'].get(k):q(data,label+' (старая анкета)',r['answers'][k])
   q(data,CONSENT_DATA,yes(r.get('consent_data')));q(data,CONSENT_MSG,yes(r.get('consent_message')));q(data,CONSENT_REF,yes(r.get('ref_consent')));q(data,'Количество рекомендаций',str(len(r['refs'])));q(data,'Подарок',r.get('gift') or 'Не выдан')
   refs.extend([(0,''),(2,f'{i}. {n}')])
   if not r['refs']:refs.append((4,'Нет рекомендаций'))
