@@ -14,3 +14,6 @@ body{background:radial-gradient(ellipse at 82% 0%,#ffe8bd90,transparent 36%),rad
 
 /* Export the public QR as a print-quality image. */
 .publicqr{margin-top:17px;padding:14px;border:1px solid #e8dfcb;border-radius:16px;background:#fffcf3;text-align:center}.publicqr .qr{width:min(252px,100%);height:auto;margin:6px auto 15px;padding:0;border-radius:0}.publicqr .desc{font-size:13px;margin:0 0 12px}.qr-actions{display:grid;gap:8px}.qr-download{display:flex;align-items:center;justify-content:center;text-decoration:none;text-align:center}.publicqr .qr-print-tip{margin:11px 0 0;color:#78684f;font-size:12px}.publicqr .notice{margin-bottom:0}
+
+/* Participant invitation: match the warm gold of the event name. */
+.hero .gift-invite{color:#ffdc91;font-size:clamp(19px,5vw,22px);line-height:1.4;font-weight:700;text-shadow:0 1px 4px #173a2c70}
